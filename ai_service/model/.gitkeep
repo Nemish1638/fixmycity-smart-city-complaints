@@ -1,0 +1,1 @@
+Place a custom-trained YOLO weights file here as civic_issues_best.pt to use it instead of the general YOLOv8n fallback. See ai_service/README.md.
