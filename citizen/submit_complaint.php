@@ -42,6 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$errors) {
         // ---- AI Verification via Python YOLO microservice ----
         $ai = callAiVerification(UPLOAD_COMPLAINT_DIR . $filename, $category['name'], 'complaint');
+        $heatmapFilename = persistAiHeatmap($ai, UPLOAD_COMPLAINT_DIR);
+        if ($heatmapFilename) $ai['heatmap_path'] = $heatmapFilename;
+        unset($ai['heatmap_base64']);
         $aiLabel = $ai['label'] ?? null;
         $aiConfidence = $ai['confidence'] ?? null;
         $aiSeverity = $ai['severity'] ?? 'medium';

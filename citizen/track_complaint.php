@@ -21,6 +21,10 @@ if (!$complaint) {
     die('<h3 style="font-family:sans-serif;padding:40px;">Complaint not found.</h3>');
 }
 
+$aiDetails = json_decode($complaint['ai_raw_response'] ?? '', true) ?: [];
+$damageMetrics = $aiDetails['damage_metrics'] ?? [];
+$heatmapPath = $aiDetails['heatmap_path'] ?? null;
+
 // Status log timeline
 $logStmt = $conn->prepare("SELECT l.*, u.name AS updated_by_name FROM complaint_status_log l LEFT JOIN users u ON u.id = l.updated_by WHERE complaint_id = ? ORDER BY created_at ASC");
 $logStmt->bind_param('i', $id);
@@ -103,6 +107,15 @@ require_once __DIR__ . '/../includes/header.php';
               <span class="ai-badge <?= $complaint['ai_severity'] === 'critical' || $complaint['ai_severity'] === 'high' ? 'low' : 'medium' ?>">Severity: <?= e(ucfirst($complaint['ai_severity'] ?? 'N/A')) ?></span>
               <?php if ($complaint['ai_is_suspicious']): ?><span class="ai-badge low"><i class="bi bi-flag"></i> Flagged for review</span><?php endif; ?>
             </div>
+            <?php if (!empty($damageMetrics['available'])): ?>
+            <div class="row g-2 mt-2">
+              <div class="col-4"><div class="small text-muted">Visible area</div><strong><?= number_format((float)($damageMetrics['area_percent'] ?? 0), 2) ?>%</strong></div>
+              <div class="col-4"><div class="small text-muted">Width / height</div><strong><?= number_format((float)($damageMetrics['width_percent'] ?? 0), 1) ?>% / <?= number_format((float)($damageMetrics['height_percent'] ?? 0), 1) ?>%</strong></div>
+              <div class="col-4"><div class="small text-muted">Damage score</div><strong><?= number_format((float)($damageMetrics['severity_score'] ?? 0), 0) ?>/100</strong></div>
+            </div>
+            <small class="text-muted d-block mt-2"><i class="bi bi-info-circle"></i> <?= e($damageMetrics['note'] ?? 'Image-relative estimate') ?></small>
+            <?php if ($heatmapPath): ?><img src="<?= UPLOAD_COMPLAINT_URL . e($heatmapPath) ?>" class="img-fluid rounded mt-3" alt="AI damage heatmap overlay"><?php endif; ?>
+            <?php endif; ?>
           </div>
           <?php endif; ?>
         </div>

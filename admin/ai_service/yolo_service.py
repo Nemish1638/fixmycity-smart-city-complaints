@@ -1,241 +1,244 @@
+"""FixMyCity advanced civic-vision service.
+
+The service combines YOLO detections with explainable OpenCV measurements. A
+single ordinary photo cannot provide survey-grade metres without calibration,
+so the API reports image-relative area/width/height percentages and labels the
+measurement basis clearly. A reference width can optionally be supplied by a
+future calibrated capture flow.
 """
-FixMyCity - AI Verification Microservice
-==========================================
-Python + YOLOv8 (Ultralytics) service that analyzes citizen complaint photos
-and officer resolution photos to:
-  1. Detect whether the claimed civic issue is actually visible in the image
-  2. Calculate an AI verification / confidence score
-  3. Flag suspicious or mismatched complaints
-  4. Estimate issue severity (low / medium / high / critical)
-  5. Compare a resolution photo against the original complaint photo to
-     verify the issue has actually been fixed
+from __future__ import annotations
 
-Run with:  python yolo_service.py
-Listens on http://127.0.0.1:5000  (matches AI_SERVICE_URL in config/db.php)
-
-NOTE ON THE MODEL: Off-the-shelf YOLOv8 (trained on the COCO dataset) does not
-have classes like "pothole" or "garbage overflow" — COCO is built for common
-objects (person, car, dog, etc.), not civic-infrastructure defects. For a
-production deployment you would fine-tune YOLOv8 on a custom civic-issue
-dataset (potholes, garbage piles, broken streetlights, etc.) using Ultralytics'
-training pipeline (`yolo train ...`) and drop the resulting best.pt into
-ai_service/model/. This service is built so that swapping in that custom
-model requires changing exactly one line (CUSTOM_MODEL_PATH below) — the
-detection, scoring, severity, and comparison logic all stay the same.
-
-Until a custom-trained weights file is provided, this service runs YOLOv8n
-(general object detection) and layers a category-aware heuristic scoring
-pipeline on top of it (edge/texture analysis + object-detection signal),
-which is a reasonable and clearly-explainable approach for a diploma project
-and still produces genuinely different, image-derived results per photo.
-"""
-
-import os
-import json
+import base64
 import logging
+import os
 from datetime import datetime
+from typing import Any
 
 import cv2
 import numpy as np
-from flask import Flask, request, jsonify
+from flask import Flask, jsonify, request
 from ultralytics import YOLO
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger('fixmycity-ai')
-
 app = Flask(__name__)
 
-# ---------------------------------------------------------------------------
-# Model loading
-# ---------------------------------------------------------------------------
 CUSTOM_MODEL_PATH = os.path.join(os.path.dirname(__file__), 'model', 'civic_issues_best.pt')
-BASE_MODEL_NAME = 'yolov8n.pt'  # auto-downloaded by ultralytics on first run
+BASE_MODEL_NAME = os.getenv('YOLO_BASE_MODEL', 'yolov8n.pt')
+_model: YOLO | None = None
+_using_custom_model = False
+_model_error: str | None = None
 
-if os.path.exists(CUSTOM_MODEL_PATH):
-    logger.info(f'Loading custom-trained civic-issue model: {CUSTOM_MODEL_PATH}')
-    model = YOLO(CUSTOM_MODEL_PATH)
-    USING_CUSTOM_MODEL = True
-else:
-    logger.warning(
-        'No custom-trained model found at ai_service/model/civic_issues_best.pt — '
-        'falling back to general-purpose YOLOv8n (COCO classes) + heuristic scoring. '
-        'See module docstring for how to plug in a fine-tuned model.'
-    )
-    model = YOLO(BASE_MODEL_NAME)
-    USING_CUSTOM_MODEL = False
-
-# ---------------------------------------------------------------------------
-# Category -> keyword mapping used to interpret YOLO/COCO detections and to
-# drive the heuristic fallback when running the general-purpose model.
-# ---------------------------------------------------------------------------
 CATEGORY_KEYWORDS = {
-    'pothole':                 ['pothole', 'road damage', 'crack'],
-    'broken footpath':         ['footpath', 'pavement', 'sidewalk'],
-    'water leakage':           ['water', 'leak', 'pipe'],
-    'no water supply':         ['water', 'pipe', 'tap'],
+    'pothole': ['pothole', 'road', 'damage', 'crack', 'hole'],
+    'broken footpath': ['footpath', 'pavement', 'sidewalk', 'road'],
+    'water leakage': ['water', 'leak', 'pipe'],
+    'no water supply': ['water', 'pipe', 'tap'],
     'streetlight not working': ['streetlight', 'lamp', 'pole', 'light'],
-    'exposed wiring':          ['wire', 'cable', 'electric pole'],
-    'garbage overflow':        ['garbage', 'trash', 'waste', 'bin'],
-    'blocked drainage':        ['drain', 'sewage', 'water', 'gutter'],
-    'illegal encroachment':    ['building', 'structure', 'tent', 'stall'],
+    'exposed wiring': ['wire', 'cable', 'electric', 'pole'],
+    'garbage overflow': ['garbage', 'trash', 'waste', 'bin'],
+    'blocked drainage': ['drain', 'sewage', 'water', 'gutter'],
+    'illegal encroachment': ['building', 'structure', 'tent', 'stall'],
 }
+ROAD_CATEGORIES = {'pothole', 'broken footpath'}
 
-SEVERITY_ORDER = ['low', 'medium', 'high', 'critical']
+
+def get_model() -> YOLO | None:
+    global _model, _using_custom_model, _model_error
+    if _model is not None or _model_error is not None:
+        return _model
+    try:
+        if os.path.exists(CUSTOM_MODEL_PATH):
+            _model = YOLO(CUSTOM_MODEL_PATH)
+            _using_custom_model = True
+            logger.info('Loaded custom civic-issue model')
+        else:
+            _model = YOLO(BASE_MODEL_NAME)
+            _using_custom_model = False
+            logger.info('Loaded general YOLO model with civic heuristics')
+    except Exception as exc:  # keep health endpoint alive if a weight is unavailable
+        _model_error = str(exc)
+        logger.exception('Model loading failed')
+    return _model
 
 
-# ---------------------------------------------------------------------------
-# Heuristic image-analysis helpers (used to complement raw YOLO detections
-# since COCO classes don't cover civic-infrastructure defects out of the box)
-# ---------------------------------------------------------------------------
-def analyze_image_features(image_path: str) -> dict:
-    """
-    Extract low-level visual signals from the image that correlate with
-    common civic-issue photo characteristics:
-      - edge_density: high for potholes/cracks/broken structures
-      - dark_ratio: high for poor lighting / exposed wiring at night / drainage
-      - color_variance: texture irregularity (garbage piles, damaged surfaces)
-      - brightness: overall exposure, used for severity heuristics
-    """
+def analyze_image_features(image_path: str) -> dict[str, float]:
     img = cv2.imread(image_path)
     if img is None:
-        return {'edge_density': 0, 'dark_ratio': 0, 'color_variance': 0, 'brightness': 0}
-
+        return {'edge_density': 0.0, 'dark_ratio': 0.0, 'color_variance': 0.0, 'brightness': 0.0}
     img = cv2.resize(img, (640, 640))
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-
     edges = cv2.Canny(gray, 80, 160)
-    edge_density = float(np.count_nonzero(edges)) / edges.size
-
-    dark_ratio = float(np.count_nonzero(gray < 60)) / gray.size
-    brightness = float(np.mean(gray))
-    color_variance = float(np.std(img))
-
     return {
-        'edge_density': round(edge_density, 4),
-        'dark_ratio': round(dark_ratio, 4),
-        'brightness': round(brightness, 2),
-        'color_variance': round(color_variance, 2),
+        'edge_density': round(float(np.count_nonzero(edges)) / edges.size, 4),
+        'dark_ratio': round(float(np.count_nonzero(gray < 60)) / gray.size, 4),
+        'brightness': round(float(np.mean(gray)), 2),
+        'color_variance': round(float(np.std(img)), 2),
     }
 
 
-def run_yolo_detection(image_path: str) -> list:
-    """Run YOLO inference and return a list of {label, confidence} detections."""
-    try:
-        results = model.predict(source=image_path, verbose=False, conf=0.25)
-    except Exception as exc:
-        logger.error(f'YOLO inference failed: {exc}')
+def run_yolo_detection(image_path: str) -> list[dict[str, Any]]:
+    model = get_model()
+    if model is None:
         return []
-
-    detections = []
-    for r in results:
-        names = r.names
-        for box in r.boxes:
+    try:
+        results = model.predict(source=image_path, verbose=False, conf=0.20)
+    except Exception as exc:
+        logger.error('YOLO inference failed: %s', exc)
+        return []
+    img = cv2.imread(image_path)
+    height, width = img.shape[:2] if img is not None else (1, 1)
+    image_area = max(1, width * height)
+    detections: list[dict[str, Any]] = []
+    for result in results:
+        names = result.names
+        for box in result.boxes:
             cls_id = int(box.cls[0])
-            conf = float(box.conf[0])
-            label = names.get(cls_id, str(cls_id))
-            detections.append({'label': label, 'confidence': round(conf * 100, 2)})
-    detections.sort(key=lambda d: d['confidence'], reverse=True)
+            confidence = float(box.conf[0])
+            x1, y1, x2, y2 = [float(v) for v in box.xyxy[0].tolist()]
+            box_w = max(0.0, x2 - x1)
+            box_h = max(0.0, y2 - y1)
+            area_px = box_w * box_h
+            detections.append({
+                'label': names.get(cls_id, str(cls_id)),
+                'confidence': round(confidence * 100, 2),
+                'bbox': [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                'area_px': round(area_px, 1),
+                'area_percent': round(area_px / image_area * 100, 3),
+                'width_percent': round(box_w / max(1, width) * 100, 3),
+                'height_percent': round(box_h / max(1, height) * 100, 3),
+            })
+    detections.sort(key=lambda item: item['confidence'], reverse=True)
     return detections
 
 
-def keyword_match_score(category: str, detections: list) -> float:
-    """0-100 score for how well YOLO's detected labels match the complaint category."""
-    category_key = category.strip().lower()
-    keywords = CATEGORY_KEYWORDS.get(category_key, [])
-    if not keywords or not detections:
-        return 0.0
+def keyword_match_score(category: str, detections: list[dict[str, Any]]) -> float:
+    keywords = CATEGORY_KEYWORDS.get(category.strip().lower(), [])
     best = 0.0
-    for det in detections:
-        label = det['label'].lower()
-        for kw in keywords:
-            if kw in label or label in kw:
-                best = max(best, det['confidence'])
+    for detection in detections:
+        label = detection['label'].lower()
+        if any(keyword in label or label in keyword for keyword in keywords):
+            best = max(best, float(detection['confidence']))
     return best
 
 
-def estimate_confidence(category: str, detections: list, features: dict) -> float:
-    """
-    Blend YOLO's object-detection signal with heuristic image features into a
-    single 0-100 "does this photo plausibly show the claimed issue" score.
-    """
+def estimate_confidence(category: str, detections: list[dict[str, Any]], features: dict[str, float]) -> float:
     yolo_signal = keyword_match_score(category, detections)
-
-    # Heuristic signal: civic damage/mess photos tend to have higher edge
-    # density and color variance than a clean/empty scene.
-    heuristic_signal = min(
-        100.0,
-        (features['edge_density'] * 220) + (features['color_variance'] / 3.5)
-    )
-
-    if USING_CUSTOM_MODEL:
-        # Trust the fine-tuned model's own detections heavily
-        confidence = (yolo_signal * 0.85) + (heuristic_signal * 0.15)
+    heuristic_signal = min(100.0, features['edge_density'] * 220 + features['color_variance'] / 3.5)
+    if _using_custom_model:
+        confidence = yolo_signal * 0.85 + heuristic_signal * 0.15
     elif yolo_signal > 0:
-        # General model happened to detect something keyword-relevant
-        confidence = (yolo_signal * 0.5) + (heuristic_signal * 0.5)
+        confidence = yolo_signal * 0.5 + heuristic_signal * 0.5
     else:
-        # No relevant COCO class exists for this category — lean fully on
-        # heuristics, but cap confidence since it's a much weaker signal.
         confidence = min(heuristic_signal, 78.0)
-
     return round(max(0.0, min(100.0, confidence)), 2)
 
 
-def estimate_severity(confidence: float, features: dict, category: str) -> str:
-    """Estimate severity from confidence + image features (used to prioritize the queue)."""
+def estimate_severity(confidence: float, features: dict[str, float], category: str) -> str:
     score = confidence * 0.6 + features['edge_density'] * 4000 * 0.25 + features['dark_ratio'] * 100 * 0.15
-
-    high_risk_categories = {'exposed wiring', 'illegal encroachment', 'water leakage'}
-    if category.strip().lower() in high_risk_categories:
-        score += 15  # safety-critical categories get bumped up
-
+    if category.strip().lower() in {'exposed wiring', 'illegal encroachment', 'water leakage'}:
+        score += 15
     if score >= 85:
         return 'critical'
-    elif score >= 60:
+    if score >= 60:
         return 'high'
-    elif score >= 35:
+    if score >= 35:
         return 'medium'
     return 'low'
 
 
-def detect_suspicious(confidence: float, detections: list) -> bool:
-    """Flag a complaint as suspicious/mismatched when AI confidence is very low."""
-    return confidence < 25.0
+def build_damage_metrics(image_path: str, category: str, detections: list[dict[str, Any]], features: dict[str, float], confidence: float) -> dict[str, Any]:
+    img = cv2.imread(image_path)
+    if img is None:
+        return {'available': False, 'note': 'The image could not be decoded.'}
+    height, width = img.shape[:2]
+    category_key = category.strip().lower()
+    relevant = detections if category_key in ROAD_CATEGORIES else []
+    basis = 'YOLO bounding boxes' if relevant else 'edge/texture heuristic'
+
+    if relevant:
+        x1 = min(d['bbox'][0] for d in relevant)
+        y1 = min(d['bbox'][1] for d in relevant)
+        x2 = max(d['bbox'][2] for d in relevant)
+        y2 = max(d['bbox'][3] for d in relevant)
+        area_percent = min(100.0, sum(d['area_percent'] for d in relevant))
+    else:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(gray, 80, 160)
+        kernel = np.ones((5, 5), np.uint8)
+        mask = cv2.dilate(edges, kernel, iterations=1)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        contour = max(contours, key=cv2.contourArea) if contours else None
+        if contour is not None and cv2.contourArea(contour) > 80:
+            x, y, w, h = cv2.boundingRect(contour)
+            x1, y1, x2, y2 = x, y, x + w, y + h
+            area_percent = min(100.0, cv2.contourArea(contour) / (width * height) * 100)
+        else:
+            x1, y1, x2, y2 = 0, 0, 0, 0
+            area_percent = 0.0
+
+    box_width = max(0.0, x2 - x1)
+    box_height = max(0.0, y2 - y1)
+    severity_score = round(min(100.0, confidence * 0.55 + area_percent * 2.0 + features['edge_density'] * 3000), 2)
+    if severity_score >= 85:
+        size_label = 'critical footprint'
+    elif severity_score >= 60:
+        size_label = 'large visible footprint'
+    elif severity_score >= 35:
+        size_label = 'medium visible footprint'
+    else:
+        size_label = 'small visible footprint'
+
+    return {
+        'available': True,
+        'basis': basis,
+        'area_percent': round(area_percent, 2),
+        'width_percent': round(box_width / max(1, width) * 100, 2),
+        'height_percent': round(box_height / max(1, height) * 100, 2),
+        'bbox': [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+        'severity_score': severity_score,
+        'size_label': size_label,
+        'real_world_size_m': None,
+        'note': 'Image-relative estimate. Real-world metres require a calibrated reference in the photo.',
+    }
 
 
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
-@app.route('/health', methods=['GET'])
+def create_heatmap_base64(image_path: str, damage_metrics: dict[str, Any], detections: list[dict[str, Any]]) -> str | None:
+    img = cv2.imread(image_path)
+    if img is None:
+        return None
+    original_height, original_width = img.shape[:2]
+    img = cv2.resize(img, (640, 640))
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 60, 140)
+    heat = cv2.applyColorMap(cv2.normalize(edges, None, 0, 255, cv2.NORM_MINMAX), cv2.COLORMAP_JET)
+    overlay = cv2.addWeighted(img, 0.62, heat, 0.38, 0)
+    for detection in detections:
+        x1, y1, x2, y2 = detection['bbox']
+        x1 = int(x1 * 640 / max(1, original_width)); x2 = int(x2 * 640 / max(1, original_width))
+        y1 = int(y1 * 640 / max(1, original_height)); y2 = int(y2 * 640 / max(1, original_height))
+        cv2.rectangle(overlay, (max(0, x1), max(0, y1)), (min(639, x2), min(639, y2)), (0, 255, 255), 2)
+        cv2.putText(overlay, f"{detection['label']} {detection['confidence']:.0f}%", (max(0, x1), max(18, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+    ok, encoded = cv2.imencode('.jpg', overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+    return base64.b64encode(encoded.tobytes()).decode('ascii') if ok else None
+
+
+def fallback_response(message: str = 'AI service unavailable — flagged for manual review.') -> dict[str, Any]:
+    return {'success': False, 'label': None, 'confidence': None, 'severity': 'medium', 'is_suspicious': 0, 'match_score': None, 'verified': 0, 'message': message}
+
+
+@app.get('/health')
 def health():
-    return jsonify({
-        'status': 'ok',
-        'model': 'custom-civic-issues' if USING_CUSTOM_MODEL else 'yolov8n (general/COCO)',
-        'time': datetime.now().isoformat(),
-    })
+    return jsonify({'status': 'ok', 'model': 'custom-civic-issues' if _using_custom_model else 'yolov8n + geometry heuristics', 'model_ready': get_model() is not None, 'model_error': _model_error, 'time': datetime.now().isoformat()})
 
 
-@app.route('/analyze', methods=['POST'])
+@app.post('/analyze')
 def analyze():
-    """
-    Main endpoint called by PHP (includes/functions.php -> callAiVerification()).
-
-    Request JSON:
-      { "image_path": "...", "category": "Pothole", "mode": "complaint"|"resolution",
-        "compare_path": "..." (optional, used in 'resolution' mode) }
-
-    Response JSON (mode=complaint):
-      { "label", "confidence", "severity", "is_suspicious", "detections": [...] }
-
-    Response JSON (mode=resolution):
-      { "match_score", "verified", "detections": [...] }
-    """
     data = request.get_json(force=True, silent=True) or {}
     image_path = data.get('image_path')
     category = data.get('category', '')
     mode = data.get('mode', 'complaint')
     compare_path = data.get('compare_path')
-
     if not image_path or not os.path.exists(image_path):
         return jsonify({'error': 'image_path missing or file not found'}), 400
 
@@ -245,49 +248,30 @@ def analyze():
     top_label = detections[0]['label'] if detections else 'no distinct object detected'
 
     if mode == 'resolution':
-        # Compare the "after" photo against the original complaint photo:
-        # a genuinely resolved issue should show LOWER match with the
-        # original problem signature (less mess/damage visually) while
-        # still being a real, non-blank, in-focus photo of the same scene.
         before_features = analyze_image_features(compare_path) if compare_path and os.path.exists(compare_path) else None
-
         if before_features:
             edge_drop = max(0.0, before_features['edge_density'] - features['edge_density'])
-            improvement_signal = min(100.0, edge_drop * 300)
-            # Resolution photos of a genuinely fixed issue tend to look
-            # visually "cleaner" (lower edge density / clutter) than the
-            # original complaint photo.
-            match_score = round(min(100.0, 45.0 + improvement_signal), 2)
+            match_score = round(min(100.0, 45.0 + edge_drop * 300), 2)
         else:
-            # No original photo to compare against — fall back to a flat
-            # plausibility score based on image quality alone.
             match_score = round(min(90.0, 50.0 + features['brightness'] / 4), 2)
+        return jsonify({'success': True, 'match_score': match_score, 'confidence': match_score, 'verified': match_score >= 55.0, 'label': top_label, 'detections': detections, 'note': 'Resolution image compared against original complaint photo.' if before_features else 'Original photo unavailable; scored on image quality alone.'})
 
-        verified = match_score >= 55.0
-
-        return jsonify({
-            'match_score': match_score,
-            'confidence': match_score,
-            'verified': verified,
-            'label': top_label,
-            'detections': detections,
-            'note': 'Resolution image compared against original complaint photo.' if before_features else 'Original photo unavailable for comparison; scored on image quality alone.',
-        })
-
-    # mode == 'complaint'
+    damage_metrics = build_damage_metrics(image_path, category, detections, features, confidence)
+    heatmap = create_heatmap_base64(image_path, damage_metrics, detections)
     severity = estimate_severity(confidence, features, category)
-    is_suspicious = detect_suspicious(confidence, detections)
-
     return jsonify({
+        'success': True,
         'label': top_label,
         'confidence': confidence,
         'severity': severity,
-        'is_suspicious': is_suspicious,
+        'is_suspicious': confidence < 25.0,
         'detections': detections,
-        'model_used': 'custom' if USING_CUSTOM_MODEL else 'yolov8n-general+heuristics',
+        'features': features,
+        'damage_metrics': damage_metrics,
+        'heatmap_base64': heatmap,
+        'model_used': 'custom-civic-issues' if _using_custom_model else 'yolov8n-general+geometry-heuristics',
     })
 
 
 if __name__ == '__main__':
-    # host 127.0.0.1 keeps it local-only, matching AI_SERVICE_URL in config/db.php
-    app.run(host='127.0.0.1', port=5000, debug=False)
+    app.run(host='127.0.0.1', port=int(os.getenv('AI_PORT', '5000')), debug=False)

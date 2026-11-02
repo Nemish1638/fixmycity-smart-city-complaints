@@ -73,6 +73,18 @@ function handleImageUpload(array $file, string $destDir, string $prefix = 'img')
     return $filename;
 }
 
+
+/** Persist an AI-generated JPEG heatmap and return its relative filename. */
+function persistAiHeatmap(array $ai, string $destDir): ?string {
+    $encoded = $ai['heatmap_base64'] ?? null;
+    if (!is_string($encoded) || $encoded === '') return null;
+    $bytes = base64_decode($encoded, true);
+    if ($bytes === false || strlen($bytes) < 100) return null;
+    if (!is_dir($destDir) && !mkdir($destDir, 0775, true)) return null;
+    $filename = 'heatmap_' . date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.jpg';
+    return file_put_contents(rtrim($destDir, '/') . '/' . $filename, $bytes) === false ? null : $filename;
+}
+
 /**
  * Call the Python YOLO AI microservice to analyze a complaint or resolution image.
  * Returns an associative array with keys: label, confidence, severity, is_suspicious

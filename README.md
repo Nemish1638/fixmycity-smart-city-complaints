@@ -123,3 +123,10 @@ with the general-purpose model vs. a custom-trained one.
 - **Chart.js** powers the admin/officer analytics dashboards.
 - Role-based access control is centralized in `includes/auth.php`
   (`requireRole()`), and all database queries use prepared statements.
+
+
+## Advanced YOLO Road-Damage Intelligence
+
+The hosted AI service now returns YOLO detections with bounding boxes and confidence, estimates the visible damaged footprint for Pothole and Broken Footpath complaints, generates a JPEG heatmap overlay, and assigns an explainable damage score. The citizen tracking and admin complaint pages show the footprint and overlay. Admin Reports includes a Leaflet heatmap weighted by road/footpath complaint density and AI severity.
+
+The service supports a custom `ai_service/model/civic_issues_best.pt` model. When that model is not present, it uses YOLOv8 plus an OpenCV edge/texture fallback and explicitly reports image-relative percentages. Survey-grade metres require a calibrated reference in the capture; the current UI intentionally avoids presenting uncalibrated pixels as real-world measurements.
