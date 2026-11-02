@@ -50,6 +50,10 @@ try {
     mysqli_real_connect($conn, DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT, null, $fmcDb['ssl'] ? MYSQLI_CLIENT_SSL : 0);
     $conn->set_charset('utf8mb4');
 } catch (mysqli_sql_exception $e) {
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, 'Database connection is not ready: ' . $e->getMessage() . PHP_EOL);
+        exit(1);
+    }
     http_response_code(503);
     die('Database connection is not ready. Please try again shortly.');
 }
