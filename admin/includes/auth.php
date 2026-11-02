@@ -3,6 +3,15 @@
  * FixMyCity - Authentication & Role-Based Access Control
  */
 if (session_status() === PHP_SESSION_NONE) {
+    $publicBase = getenv('FIXMYCITY_BASE_URL') ?: '';
+    $secureCookie = str_starts_with($publicBase, 'https://') || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'secure' => $secureCookie,
+        'httponly' => true,
+        'samesite' => $secureCookie ? 'None' : 'Lax',
+    ]);
     session_start();
 }
 require_once __DIR__ . '/../config/db.php';
