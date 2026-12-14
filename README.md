@@ -130,3 +130,8 @@ with the general-purpose model vs. a custom-trained one.
 The hosted AI service now returns YOLO detections with bounding boxes and confidence, estimates the visible damaged footprint for Pothole and Broken Footpath complaints, generates a JPEG heatmap overlay, and assigns an explainable damage score. The citizen tracking and admin complaint pages show the footprint and overlay. Admin Reports includes a Leaflet heatmap weighted by road/footpath complaint density and AI severity.
 
 The service supports a custom `ai_service/model/civic_issues_best.pt` model. When that model is not present, it uses YOLOv8 plus an OpenCV edge/texture fallback and explicitly reports image-relative percentages. Survey-grade metres require a calibrated reference in the capture; the current UI intentionally avoids presenting uncalibrated pixels as real-world measurements.
+
+
+## YOLO worker deployment
+
+The repository includes the advanced YOLO source in `ai_service/yolo_service.py`, its pinned dependencies, and a standalone worker `ai_service/Dockerfile`. See [`YOLO_DEPLOYMENT.md`](YOLO_DEPLOYMENT.md) for local and container setup. The managed PHP website keeps YOLO optional so heavyweight PyTorch startup cannot block the web health check.
