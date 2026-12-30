@@ -19,10 +19,7 @@
 - [ ] Administrators can manage complaints, users, departments, assignments, and reports.
 - [ ] Role-based access controls remain enforced by the application.
 
-## AI and resilience
 
-- [ ] YOLO verification is used when its configured service is reachable.
-- [ ] Unavailable or invalid AI responses fall back to manual review without blocking complaint submission.
 
 ## Managed delivery
 
@@ -30,10 +27,5 @@
 - [ ] A container deployment declaration and Dockerfile are committed.
 - [ ] The intended checkpoint is published successfully and the final public URL is reported only after publication confirmation.
 
-## Advanced YOLO road-damage intelligence
 
-- [x] The YOLO service returns bounding boxes, confidence, image-relative damaged area, width/height footprint, and an explainable severity score for road and footpath complaints.
-- [x] Each successful AI complaint analysis stores a JPEG heatmap overlay beside the evidence image and references it in the complaint AI record.
-- [x] Citizens and administrators can view the AI damage footprint and heatmap overlay on complaint detail screens.
-- [x] Administrators can view a city-level Leaflet hotspot heatmap weighted by complaint density and AI severity.
 - [x] The service falls back to edge/texture geometry when a custom civic model is not installed, and clearly labels the estimate as image-relative rather than survey-grade metres.

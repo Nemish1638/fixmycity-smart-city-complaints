@@ -40,11 +40,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if (!$errors) {
-        // ---- AI Verification via Python YOLO microservice ----
+        // Evidence is stored for manual review.
         $ai = callAiVerification(UPLOAD_COMPLAINT_DIR . $filename, $category['name'], 'complaint');
-        $heatmapFilename = persistAiHeatmap($ai, UPLOAD_COMPLAINT_DIR);
-        if ($heatmapFilename) $ai['heatmap_path'] = $heatmapFilename;
-        unset($ai['heatmap_base64']);
         $aiLabel = $ai['label'] ?? null;
         $aiConfidence = $ai['confidence'] ?? null;
         $aiSeverity = $ai['severity'] ?? 'medium';
@@ -69,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $complaintId = $stmt->insert_id;
         $stmt->close();
 
-        logStatusChange($conn, $complaintId, 'pending', 'Complaint submitted by citizen.' . ($aiSuspicious ? ' ⚠ Flagged by AI for manual review.' : ''), $user['id']);
+        logStatusChange($conn, $complaintId, 'pending', 'Complaint submitted by citizen.' . ($aiSuspicious ? ' Flagged for manual review.' : ''), $user['id']);
 
         // Notify all admins so they can assign it
         $admins = $conn->query("SELECT id FROM users WHERE role='admin'");
@@ -77,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             notifyUser($conn, $a['id'], $complaintId, "New complaint #{$ticketNo} submitted: {$title}");
         }
 
-        setFlash('success', "Complaint submitted successfully! Your ticket number is {$ticketNo}." . (!$ai['success'] ? ' (AI verification service was unavailable — it will be reviewed manually.)' : ''));
+        setFlash('success', "Complaint submitted successfully! Your ticket number is {$ticketNo}." . (!$ai['success'] ? ' (It will be reviewed manually.)' : ''));
         header('Location: ' . BASE_URL . '/citizen/track_complaint.php?id=' . $complaintId);
         exit;
     }
@@ -126,7 +123,7 @@ require_once __DIR__ . '/../includes/header.php';
               <div class="text-center text-muted"><i class="bi bi-camera fs-1"></i><p class="mb-0">Click to upload a photo</p></div>
             </div>
             <input type="file" id="imageInput" name="image" accept="image/jpeg,image/png,image/webp" class="form-control" required>
-            <small class="text-muted">Your photo will be analyzed by our AI system (YOLO) to verify the issue and estimate severity.</small>
+            <small class="text-muted">Your photo will be stored as evidence for city staff review.</small>
           </div>
         </div>
       </div>

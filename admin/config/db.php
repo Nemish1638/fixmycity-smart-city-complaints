@@ -39,7 +39,6 @@ define('UPLOAD_COMPLAINT_DIR', __DIR__ . '/../uploads/complaints/');
 define('UPLOAD_RESOLUTION_DIR', __DIR__ . '/../uploads/resolutions/');
 define('UPLOAD_COMPLAINT_URL', BASE_URL . '/uploads/complaints/');
 define('UPLOAD_RESOLUTION_URL', BASE_URL . '/uploads/resolutions/');
-define('AI_SERVICE_URL', rtrim(getenv('AI_SERVICE_URL') ?: '', '/'));
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 try {

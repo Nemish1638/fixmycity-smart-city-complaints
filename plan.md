@@ -11,7 +11,7 @@ FixMyCity is a civic complaint management system with citizen, officer, and admi
 - Adapt the database connector to the managed `DATABASE_URL` MySQL DSN, including TLS support, without embedding credentials.
 - Add an idempotent managed migration entrypoint that initializes the managed database only when the application schema is absent.
 - Keep URLs root-relative for Preview and published proxy compatibility.
-- Keep AI verification optional at runtime: when the YOLO service is configured it is used; when it is unavailable, submissions are marked for manual review instead of failing.
+- Keep evidence review safe and optional: submissions are stored for manual staff review and never fail because an automated verifier is unavailable.
 - Preserve the existing Bootstrap/Leaflet visual language and map interaction fix.
 
 ## Project structure

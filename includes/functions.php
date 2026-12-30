@@ -73,73 +73,18 @@ function handleImageUpload(array $file, string $destDir, string $prefix = 'img')
     return $filename;
 }
 
-
-/** Persist an AI-generated JPEG heatmap and return its relative filename. */
-function persistAiHeatmap(array $ai, string $destDir): ?string {
-    $encoded = $ai['heatmap_base64'] ?? null;
-    if (!is_string($encoded) || $encoded === '') return null;
-    $bytes = base64_decode($encoded, true);
-    if ($bytes === false || strlen($bytes) < 100) return null;
-    if (!is_dir($destDir) && !mkdir($destDir, 0775, true)) return null;
-    $filename = 'heatmap_' . date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.jpg';
-    return file_put_contents(rtrim($destDir, '/') . '/' . $filename, $bytes) === false ? null : $filename;
-}
-
-/**
- * Call the Python YOLO AI microservice to analyze a complaint or resolution image.
- * Returns an associative array with keys: label, confidence, severity, is_suspicious
- * Falls back to a safe "unavailable" response if the service can't be reached,
- * so the rest of the app never breaks because AI service is offline.
- */
+/** Return a safe manual-review result for every uploaded evidence image. */
 function callAiVerification(string $imagePath, string $categoryName, string $mode = 'complaint', ?string $compareImagePath = null): array {
-    $payload = [
-        'image_path'   => $imagePath,
-        'category'     => $categoryName,
-        'mode'         => $mode, // 'complaint' or 'resolution'
-        'compare_path' => $compareImagePath,
+    return [
+        'success' => false,
+        'label' => null,
+        'confidence' => null,
+        'severity' => 'medium',
+        'is_suspicious' => 0,
+        'match_score' => null,
+        'verified' => 0,
+        'message' => 'Automated photo verification is not enabled — flagged for manual review.',
     ];
-
-    if (!AI_SERVICE_URL) {
-        return [
-            'success' => false, 'label' => null, 'confidence' => null,
-            'severity' => 'medium', 'is_suspicious' => 0, 'match_score' => null,
-            'verified' => 0, 'message' => 'AI service is not configured — flagged for manual review.',
-        ];
-    }
-
-    $ch = curl_init(AI_SERVICE_URL . '/analyze');
-    curl_setopt_array($ch, [
-        CURLOPT_POST => true,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 5,
-        CURLOPT_TIMEOUT => 90,
-        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-        CURLOPT_POSTFIELDS => json_encode($payload),
-    ]);
-    $response = curl_exec($ch);
-    $error = curl_error($ch);
-    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($error || !$response || $httpCode < 200 || $httpCode >= 300) {
-        return [
-            'success' => false,
-            'label' => null,
-            'confidence' => null,
-            'severity' => 'medium',
-            'is_suspicious' => 0,
-            'match_score' => null,
-            'verified' => 0,
-            'message' => 'AI service unavailable — flagged for manual review.',
-        ];
-    }
-
-    $data = json_decode($response, true);
-    if (!is_array($data)) {
-        return ['success' => false, 'message' => 'AI service returned invalid response.'];
-    }
-    $data['success'] = true;
-    return $data;
 }
 
 /** Escape helper for output */

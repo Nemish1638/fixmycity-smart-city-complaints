@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS complaints (
     priority ENUM('low','medium','high','critical') NOT NULL DEFAULT 'medium',
 
     -- AI verification (on citizen-submitted image)
-    ai_label VARCHAR(100) DEFAULT NULL,           -- what YOLO detected
+    ai_label VARCHAR(100) DEFAULT NULL,           -- optional detection label
     ai_confidence DECIMAL(5,2) DEFAULT NULL,       -- 0-100 confidence complaint image matches category
     ai_severity ENUM('low','medium','high','critical') DEFAULT NULL,
     ai_is_suspicious TINYINT(1) DEFAULT 0,         -- flagged as mismatched / fake
